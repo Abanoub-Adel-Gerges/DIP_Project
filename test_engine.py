@@ -115,4 +115,64 @@ s2 = FilterStore(path)
 check("custom filter survives restart", "My blur" in s2.names() and
       abs(s2.filters["My blur"]["matrix"][1][1] - 1 / 9.0) < 1e-12 and s2.matrix_text("My blur").startswith("1/9"))
 
+# --- lecture 8: global thresholding finds the valley between two clusters
+bimodal = [50] * 100 + [200] * 100
+t, path = E.global_threshold(E.histogram(bimodal))
+check("global threshold on 50/200 -> T = 125", abs(t - 125) < 1e-9 and len(path) >= 2)
+t2, _ = E.global_threshold(E.histogram(bimodal), t0=70)
+check("global threshold is independent of the start (T0=70)", abs(t2 - 125) < 1e-9)
+check("global threshold on a flat image stops", E.global_threshold(E.histogram([80] * 50))[0] == 80)
+
+# --- lecture 9: morphology on a 0/1 image
+def grid(rows):
+    return [int(c) for r in rows for c in r], len(rows[0]), len(rows)
+SQ = [[1] * 3] * 3
+CROSS = [[0, 1, 0], [1, 1, 1], [0, 1, 0]]
+blk, w9, h9 = grid(["0000000", "0111110", "0111110", "0111110", "0111110", "0111110", "0000000"])
+er = E.morph(blk, w9, h9, SQ, "erode")
+check("erosion 5x5 block / 3x3 square -> 3x3 block", sum(er) == 9 and er[3 * 7 + 3] == 1 and er[1 * 7 + 1] == 0)
+dot, _, _ = grid(["00000", "00000", "00100", "00000", "00000"])
+dl = E.morph(dot, 5, 5, CROSS, "dilate")
+check("dilation of one pixel by a cross -> a cross", dl == [int(v) for v in "0000000100011100010000000"])
+spec, _, _ = grid(["000000000", "011100000", "011100000", "011100010", "000000000"])
+op_ = E.morph_open(spec, 9, 4 + 1, SQ)
+check("opening removes the isolated pixel, keeps the block", op_[3 * 9 + 7] == 0 and sum(op_) == 9)
+hole, _, _ = grid(["0000000", "0111110", "0111110", "0110110", "0111110", "0111110", "0000000"])
+cl = E.morph_close(hole, 7, 7, SQ)
+check("closing fills the 1-pixel hole", cl[3 * 7 + 3] == 1 and cl[3 * 7 + 2] == 1)
+bd = E.mask_difference(blk, E.morph(blk, 7, 7, SQ, "erode"))
+check("boundary = 5x5 block minus its 3x3 core = 16 pixels", sum(bd) == 16 and bd[3 * 7 + 3] == 0)
+try:
+    E.morph(blk, 7, 7, [[0]], "erode")
+    check("empty SE is rejected", False)
+except ValueError:
+    check("empty SE is rejected", True)
+# opening/closing on the operations layer (gray image in, binary out)
+gimg = E.merge_planes([[255 if v else 0 for v in blk]], 7, 7)
+res = [o for o in O.OPERATIONS if o.key == "opening"][0].run(
+    gimg, {"se": "1 1 1\n1 1 1\n1 1 1", "object": "White (bright pixels)", "thr": -1})
+check("opening operation keeps a 5x5 block intact", list(res.image.data) == [255 if v else 0 for v in blk])
+big = [255 if 6 <= x <= 8 and 6 <= y <= 8 else 0 for y in range(15) for x in range(15)]
+res = [o for o in O.OPERATIONS if o.key == "erosion"][0].run(
+    E.merge_planes([big], 15, 15), {"se": "1 1 1\n1 1 1\n1 1 1", "object": "Black (dark pixels)", "thr": -1})
+d = res.image.data
+check("black-object mode: dark background erodes at the border and around the block, stays black-on-white",
+      d[0] == 255 and d[3 * 15 + 3] == 0 and d[7 * 15 + 7] == 255)
+
+# --- lecture 8: adaptive + multiple thresholds
+W8 = 128
+truth = [1 if (10 <= x <= 30 or 90 <= x <= 115) and 40 <= y <= 70 else 0 for y in range(W8) for x in range(W8)]
+uneven = [int(10 + 0.7 * x + 80 * truth[y * W8 + x]) for y in range(W8) for x in range(W8)]
+gt_, _ = E.global_threshold(E.histogram(uneven))
+glob = [1 if v > gt_ else 0 for v in uneven]
+ada, st8 = E.adaptive_threshold(uneven, W8, W8, blocks=4, min_sep=30, max_depth=1)
+acc = lambda m: sum(1 for a, b in zip(m, truth) if a == b) / float(len(truth))
+check("adaptive threshold beats global on uneven illumination (%.3f > %.3f)" % (acc([v // 255 for v in ada]), acc(glob)),
+      acc([v // 255 for v in ada]) > 0.98 and acc([v // 255 for v in ada]) > acc(glob))
+check("adaptive stats add up", st8["own"] + st8["borrowed"] == st8["blocks"])
+t1_, t2_ = E.multi_thresholds_auto(E.histogram([20] * 100 + [120] * 100 + [220] * 100))
+check("auto T1,T2 for peaks at 20/120/220 -> 70 and 170", abs(t1_ - 70) < 1 and abs(t2_ - 170) < 1)
+lm = E.lut_multi_threshold(70, 170)
+check("3-level LUT", lm[20] == 0 and lm[120] == 128 and lm[220] == 255)
+
 print("\nAll %d checks passed." % ok)

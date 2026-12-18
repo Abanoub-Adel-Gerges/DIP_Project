@@ -18,6 +18,8 @@ LECTURES = {
     5: "Lecture 5 - Derivatives & sharpening",
     6: "Lecture 6 - Noise & restoration",
     7: "Lecture 7 - Detection (points, lines, edges)",
+    8: "Lecture 8 - Thresholding",
+    9: "Lecture 9 - Morphology",
 }
 
 
@@ -246,6 +248,108 @@ def run_adaptive_median(img, p):
     return Result(E.merge_planes(planes, img.width, img.height), info="S_max = %d" % p["smax"])
 
 
+# ---------------------------------------------------------- Lecture 8 ------
+
+def run_global_threshold(img, p):
+    gray = E.to_gray(img)
+    plane = list(gray.data)
+    t0 = None if p["init"].startswith("Mean") else float(p["t0"])
+    t, path = E.global_threshold(E.histogram(plane), t0, p["delta"], p["max_iter"])
+    lut = E.lut_threshold(t)
+    out = E.merge_planes([E.apply_lut(plane, lut)], gray.width, gray.height)
+    shown = " \u2192 ".join("%.1f" % v for v in path[:8]) + (" \u2192 \u2026" if len(path) > 8 else "")
+    return Result(out, transform=lut,
+                  info="T = %.2f after %d iteration(s):  %s" % (t, len(path) - 1, shown))
+
+
+def run_multi_threshold(img, p):
+    gray = E.to_gray(img)
+    plane = list(gray.data)
+    if p["mode"].startswith("Automatic"):
+        t1, t2 = E.multi_thresholds_auto(E.histogram(plane))
+    else:
+        t1, t2 = sorted((p["t1"], p["t2"]))
+    lut = E.lut_multi_threshold(t1, t2)
+    out = E.merge_planes([E.apply_lut(plane, lut)], gray.width, gray.height)
+    return Result(out, transform=lut,
+                  info="T1 = %.1f, T2 = %.1f  \u2192  dark = 0, middle = 128, bright = 255" % (t1, t2))
+
+
+def run_adaptive_threshold(img, p):
+    gray = E.to_gray(img)
+    out, st = E.adaptive_threshold(list(gray.data), gray.width, gray.height, p["blocks"], p["min_sep"],
+                                   p["depth"], 8, 0.5, p.get("_progress"))
+    return Result(E.merge_planes([out], gray.width, gray.height),
+                  info="%d block(s): %d own threshold, %d borrowed from a neighbour, %d subdivided "
+                       "(global T would be %.1f)" % (st["blocks"], st["own"], st["borrowed"],
+                                                      st["subdivided"], st["global_T"]))
+
+
+# ---------------------------------------------------------- Lecture 9 ------
+
+OBJECT_CHOICES = ["White (bright pixels)", "Black (dark pixels)"]
+BINARIZE = P("thr", "Binarize input at  (-1 = automatic, lecture 8 algorithm)", "int", -1, min=-1, max=255)
+OBJECT = P("object", "Object pixels are", "choice", OBJECT_CHOICES[0], choices=OBJECT_CHOICES)
+SE_PARAM = P("se", "Structuring element (non-zero = part of the SE, origin = centre)", "matrix", "1 1 1\n1 1 1\n1 1 1")
+
+
+def _object_mask(img, p):
+    """Segment first (morphology works on bi-level images): returns (mask, w, h, bright, info)."""
+    gray = E.to_gray(img)
+    plane = list(gray.data)
+    if p["thr"] < 0:
+        t, _ = E.global_threshold(E.histogram(plane))
+        how = "auto T=%.1f" % t
+    else:
+        t, how = p["thr"], "T=%d" % p["thr"]
+    bright = p["object"].startswith("White")
+    mask = [1 if (v > t) == bright else 0 for v in plane]      # object = 1
+    return mask, gray.width, gray.height, bright, how
+
+
+def _show_objects(mask, w, h, bright):
+    """Objects keep their colour (white or black) on the opposite background."""
+    return E.merge_planes([[255 if (m == 1) == bright else 0 for m in mask]], w, h)
+
+
+def _show_edges(mask, w, h):
+    return E.merge_planes([[255 if m else 0 for m in mask]], w, h)      # white lines on black
+
+
+def _morph_op(fn, label):
+    def run(img, p):
+        se = E.parse_matrix(p["se"])
+        mask, w, h, bright, how = _object_mask(img, p)
+        out = fn(mask, w, h, se, p.get("_progress"))
+        return Result(_show_objects(out, w, h, bright),
+                      info="%s \u00b7 binarized (%s) \u00b7 SE %dx%d \u00b7 %d \u2192 %d object pixels"
+                           % (label, how, len(se), len(se[0]), sum(mask), sum(out)))
+    return run
+
+
+def run_boundary(img, p):
+    se = E.parse_matrix(p["se"])
+    mask, w, h, _, how = _object_mask(img, p)
+    eroded = E.morph(mask, w, h, se, "erode", p.get("_progress"))
+    edge = E.mask_difference(mask, eroded)
+    return Result(_show_edges(edge, w, h), info="\u03b2(A) = A \u2212 (A \u2296 B) \u00b7 binarized (%s) \u00b7 %d boundary pixels"
+                  % (how, sum(edge)))
+
+
+def run_morph_edges(img, p):
+    se = E.parse_matrix(p["se"])
+    mask, w, h, _, how = _object_mask(img, p)
+    prog = p.get("_progress")
+    v = p["variant"]
+    if v.startswith("Dilated \u2212 Original"):
+        edge = E.mask_difference(E.morph(mask, w, h, se, "dilate", prog), mask)
+    elif v.startswith("Original \u2212 Eroded"):
+        edge = E.mask_difference(mask, E.morph(mask, w, h, se, "erode", prog))
+    else:
+        edge = E.mask_difference(E.morph(mask, w, h, se, "dilate", prog), E.morph(mask, w, h, se, "erode", prog))
+    return Result(_show_edges(edge, w, h), info="%s \u00b7 binarized (%s) \u00b7 %d edge pixels" % (v, how, sum(edge)))
+
+
 # =========================================================== registry ======
 
 OPERATIONS = []
@@ -270,7 +374,7 @@ add(Operation("equalize", "Histogram equalization", (2,), [], run_equalize,
 # ---- Lecture 3
 add(Operation("identity", "Identity  (s = r)", (3,), [], run_identity, "Leaves the image unchanged."))
 add(Operation("negative", "Negative  (s = max - r)", (3,), [], run_negative))
-add(Operation("threshold", "Thresholding", (3,), [P("t", "Threshold", "int", 128, min=0, max=255)],
+add(Operation("threshold", "Thresholding", (3, 8), [P("t", "Threshold", "int", 128, min=0, max=255)],
               run_threshold, "s = 255 if r > T else 0"))
 add(Operation("log", "Log transform  (s = c log(1+r))", (3,),
               [P("c", "c  (0 = automatic 255/log256)", "float", 0.0, min=0, max=500, step=1)], run_log,
@@ -391,3 +495,62 @@ add(Operation("adaptive_median", "Adaptive median filter", (6,), [
 
 def operations_for_lecture(n):
     return [op for op in OPERATIONS if n in op.lectures]
+
+
+# ---- Lecture 8 (the single-value threshold above is listed here too)
+add(Operation("global_thr", "Basic global thresholding (iterative)", (8,), [
+    P("init", "Initial estimate of T", "choice", "Mean grey level", choices=["Mean grey level", "Manual"]),
+    P("t0", "Initial T", "int", 128, min=0, max=255, when=("init", ["Manual"])),
+    P("delta", "T_inf  (stop when T changes less than)", "float", 0.5, min=0.01, max=10.0, step=0.05),
+    P("max_iter", "Max iterations", "int", 100, min=1, max=200)], run_global_threshold,
+    "Split into G1 (> T) and G2 (<= T), T = (mu1 + mu2) / 2, repeat until T settles. "
+    "Works best when the histogram is bimodal. Colour images are converted to gray first."))
+
+# ---- Lecture 9
+add(Operation("erosion", "Erosion", (9,), [SE_PARAM, OBJECT, BINARIZE],
+              _morph_op(lambda m, w, h, se, pr: E.morph(m, w, h, se, "erode", pr), "erosion"),
+              "g = 1 where the SE FITS inside the object. Splits joined objects and strips away extrusions, "
+              "but shrinks objects."))
+add(Operation("dilation", "Dilation", (9,), [SE_PARAM, OBJECT, BINARIZE],
+              _morph_op(lambda m, w, h, se, pr: E.morph(m, w, h, se, "dilate", pr), "dilation"),
+              "g = 1 where the SE HITS the object. Repairs breaks and intrusions, but enlarges objects."))
+add(Operation("opening", "Opening  (erosion, then dilation)", (9,), [SE_PARAM, OBJECT, BINARIZE],
+              _morph_op(E.morph_open, "opening"),
+              "f \u25cb s = (f \u2296 s) \u2295 s. Removes small objects and thin bridges, keeps the size of what is left."))
+add(Operation("closing", "Closing  (dilation, then erosion)", (9,), [SE_PARAM, OBJECT, BINARIZE],
+              _morph_op(E.morph_close, "closing"),
+              "f \u2022 s = (f \u2295 s) \u2296 s. Fills small holes and gaps, keeps the size of the objects."))
+add(Operation("boundary", "Boundary extraction", (9,), [SE_PARAM, OBJECT, BINARIZE], run_boundary,
+              "\u03b2(A) = A \u2212 (A \u2296 B): the object minus its erosion leaves the outline (3x3 square SE in the lecture)."))
+add(Operation("morph_edges", "Edge detection (erosion / dilation)", (9,), [
+    P("variant", "Edge type", "choice", "Original \u2212 Eroded  (inner edge)",
+      choices=["Original \u2212 Eroded  (inner edge)", "Dilated \u2212 Original  (outer edge)",
+               "Dilated \u2212 Eroded  (thick edge)"]),
+    SE_PARAM, OBJECT, BINARIZE], run_morph_edges,
+    "Subtract the eroded image from the original, or the original from the dilated image."))
+
+# Structuring elements offered in the matrix editor's preset list (lecture 9)
+PRESET_KERNELS.update({
+    "SE: Square 3x3": "1 1 1\n1 1 1\n1 1 1",
+    "SE: Cross 3x3 (disc radius 1)": "0 1 0\n1 1 1\n0 1 0",
+    "SE: Square 5x5": "\n".join([" ".join(["1"] * 5)] * 5),
+    "SE: Disc radius 2": "0 1 1 1 0\n1 1 1 1 1\n1 1 1 1 1\n1 1 1 1 1\n0 1 1 1 0",
+    "SE: Horizontal line 1x5": "1 1 1 1 1",
+    "SE: Vertical line 5x1": "1\n1\n1\n1\n1",
+})
+
+add(Operation("multi_thr", "Multiple thresholding  (T1, T2)", (8,), [
+    P("mode", "Thresholds", "choice", "Automatic (iterative, 3 groups)",
+      choices=["Automatic (iterative, 3 groups)", "Manual"]),
+    P("t1", "T1", "int", 85, min=0, max=255, when=("mode", ["Manual"])),
+    P("t2", "T2", "int", 170, min=0, max=255, when=("mode", ["Manual"]))], run_multi_threshold,
+    "For histograms with more than two peaks one threshold is not enough: pixels are split into "
+    "dark (<= T1), middle (T1..T2) and bright (> T2). Automatic mode runs the lecture's iterative algorithm "
+    "with three groups. Open the Histograms tab to see the steps."))
+add(Operation("adaptive_thr", "Adaptive thresholding (sub-images)", (8,), [
+    P("blocks", "Blocks per side  (image is cut into N x N sub-images)", "int", 4, min=1, max=16),
+    P("min_sep", "Min. separation of the two groups  (mu1 - mu2)", "int", 30, min=1, max=120),
+    P("depth", "Subdivide troublesome blocks up to depth", "int", 1, min=0, max=3)], run_adaptive_threshold,
+    "Uneven illumination ruins a single threshold. Every sub-image gets its own threshold from the global "
+    "algorithm; blocks without a clear object/background split are subdivided further, or borrow the "
+    "threshold of the nearest good block."))
