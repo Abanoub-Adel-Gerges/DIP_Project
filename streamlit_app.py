@@ -22,7 +22,7 @@ import operations as O
 from filter_store import FilterStore
 
 st.set_page_config(page_title="DIP Studio", page_icon="\U0001F39B\uFE0F", layout="wide",
-                   initial_sidebar_state="expanded")
+                   initial_sidebar_state="auto")
 
 # Streamlit renamed use_container_width -> width="stretch"; support both.
 STRETCH = {"width": "stretch"} if "width" in inspect.signature(st.button).parameters \
@@ -65,7 +65,7 @@ h1,h2,h3{letter-spacing:-.02em;color:var(--ink)}
 /* image cards */
 .imgcard{background:#fff;border:1px solid var(--line);border-radius:18px;padding:12px;margin:0;
   box-shadow:0 10px 30px -18px rgba(55,49,153,.45)}
-.imgcard .frame{background:repeating-conic-gradient(#F1F0FA 0% 25%,#fff 0% 50%) 0 0/16px 16px;border-radius:12px;
+.imgcard .frame{background:#F3F2FC;border-radius:12px;
   display:flex;justify-content:center;align-items:center;overflow:hidden}
 .imgcard img{max-width:100%;max-height:520px;height:auto;display:block}
 .imgcard .cap{display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap}
@@ -80,7 +80,7 @@ h1,h2,h3{letter-spacing:-.02em;color:var(--ink)}
   box-shadow:0 10px 30px -20px rgba(55,49,153,.45)}
 .chartcard h4{margin:0 0 4px;font-size:.88rem;color:var(--ink)}
 svg.chart{width:100%;height:auto;display:block}
-svg.chart text{font-family:inherit;font-size:10px;fill:#7A77A3}
+svg.chart text{font-family:inherit;font-size:11.5px;fill:#7A77A3}
 table.kernel{border-collapse:separate;border-spacing:5px;margin:4px 0 10px}
 table.kernel td{background:var(--soft);color:var(--pd);border-radius:9px;min-width:44px;text-align:center;padding:8px 10px;
   font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:650;font-size:.9rem}
@@ -511,7 +511,8 @@ def main():
 
     with st.container(border=True):
         st.markdown('<div class="opcard"></div><div class="eyebrow">%s</div><p class="optitle">%s</p><p class="opdesc">%s</p>'
-                    % (O.LECTURES[[l for l in op.lectures][0]].split(" - ")[0], op.title, op.desc or ""),
+                    % (O.LECTURES[op.lectures[0]].split(" - ")[0], op.title,
+                       (op.desc or "").replace("open the histogram window to see", "see the Histograms tab for")),
                     unsafe_allow_html=True)
         if op.kernel_text:
             st.markdown(kernel_html(op.kernel_text), unsafe_allow_html=True)

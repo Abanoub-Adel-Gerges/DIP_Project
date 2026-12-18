@@ -222,7 +222,8 @@ def read_png(path):
     return Image(w, h, out_ch, out)
 
 
-def write_png(img, path):
+def png_bytes(img):
+    """Encode an Image as PNG bytes in memory (used by the web UI)."""
     w, h, ch = img.width, img.height, img.channels
     raw = bytearray()
     for y in range(h):
@@ -233,11 +234,15 @@ def write_png(img, path):
         c = struct.pack(">I", len(body)) + typ + body
         return c + struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF)
 
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0 if ch == 1 else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+            + chunk(b"IEND", b""))
+
+
+def write_png(img, path):
     with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n")
-        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0 if ch == 1 else 2, 0, 0, 0)))
-        f.write(chunk(b"IDAT", zlib.compress(bytes(raw), 6)))
-        f.write(chunk(b"IEND", b""))
+        f.write(png_bytes(img))
 
 
 # ------------------------------------------------------------- dispatch ----
