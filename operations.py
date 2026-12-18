@@ -165,10 +165,6 @@ def run_mean(img, p):
     return _linear(img, p, E.box_kernel(p["size"]))
 
 
-def run_gaussian(img, p):
-    return _linear(img, p, E.gaussian_kernel(p["size"], p["sigma"]))
-
-
 def _order_stat(reducer):
     return lambda img, p: _nonlinear(img, p, reducer, p["size"])
 
@@ -187,18 +183,6 @@ def run_laplacian_subtract(img, p):
             f = [f[(y + 1) * img.width + x + 1] for y in range(oh) for x in range(ow)]
         planes.append(E.finalize(E.combine_planes(f, l, "subtract"), "clip"))
     return Result(E.merge_planes(planes, ow, oh), info="g = f - laplacian(f)")
-
-
-def _gradient_op(kx, ky):
-    def run(img, p):
-        b = _border(p)
-        gx, ow, oh = E.filter_planes(img, kx, b["edge"], b["pad_value"], b["mode"])
-        gy, _, _ = E.filter_planes(img, ky, b["edge"], b["pad_value"], b["mode"])
-        how = "magnitude" if p["combine"].startswith("sqrt") else "abs_sum"
-        planes = [E.finalize(E.combine_planes(a, c, how), p.get("post", "normalize"))
-                  for a, c in zip(gx, gy)]
-        return Result(E.merge_planes(planes, ow, oh), info="Gx and Gy filtered separately, then combined")
-    return run
 
 
 # ---------------------------------------------------------- Lecture 6 ------
@@ -262,27 +246,14 @@ def run_global_threshold(img, p):
                   info="T = %.2f after %d iteration(s):  %s" % (t, len(path) - 1, shown))
 
 
-def run_multi_threshold(img, p):
-    gray = E.to_gray(img)
-    plane = list(gray.data)
-    if p["mode"].startswith("Automatic"):
-        t1, t2 = E.multi_thresholds_auto(E.histogram(plane))
-    else:
-        t1, t2 = sorted((p["t1"], p["t2"]))
-    lut = E.lut_multi_threshold(t1, t2)
-    out = E.merge_planes([E.apply_lut(plane, lut)], gray.width, gray.height)
-    return Result(out, transform=lut,
-                  info="T1 = %.1f, T2 = %.1f  \u2192  dark = 0, middle = 128, bright = 255" % (t1, t2))
-
-
 def run_adaptive_threshold(img, p):
     gray = E.to_gray(img)
-    out, st = E.adaptive_threshold(list(gray.data), gray.width, gray.height, p["blocks"], p["min_sep"],
-                                   p["depth"], 8, 0.5, p.get("_progress"))
+    out, ts = E.adaptive_threshold(list(gray.data), gray.width, gray.height,
+                                   p["rows"], p["cols"], p["delta"], p.get("_progress"))
+    flat = [t for line in ts for t in line]
     return Result(E.merge_planes([out], gray.width, gray.height),
-                  info="%d block(s): %d own threshold, %d borrowed from a neighbour, %d subdivided "
-                       "(global T would be %.1f)" % (st["blocks"], st["own"], st["borrowed"],
-                                                      st["subdivided"], st["global_T"]))
+                  info="%d x %d sub-images, each with its own T (from %.1f to %.1f)"
+                       % (len(ts), len(ts[0]), min(flat), max(flat)))
 
 
 # ---------------------------------------------------------- Lecture 9 ------
@@ -408,9 +379,6 @@ add(Operation("filter", "General spatial filter (your matrix)", (4,), [
 add(Operation("mean", "Average (mean) filter  NxN", (4, 6), [SIZE], run_mean,
               "Every weight = 1/N^2 (slide: 3x3 all 1/9).  Arithmetic mean filter of lecture 6.",
               uses_border=True))
-add(Operation("gaussian", "Gaussian smoothing  (size, sigma)", (4,), [
-    SIZE, P("sigma", "Sigma", "float", 1.0, min=0.1, max=20, step=0.1)], run_gaussian,
-    "Weighted average: nearby pixels count more.", uses_border=True))
 add(Operation("median", "Median", (4, 6), [SIZE], _order_stat(E.r_median),
               "Middle value of the sorted window - great against salt & pepper.", uses_border=True))
 add(Operation("min", "Min", (4, 6), [SIZE], _order_stat(E.r_min), "Smallest value in window.", uses_border=True))
@@ -454,15 +422,6 @@ for key, title, lec, text, post, desc in PRESETS:
 add(Operation("lap_sub", "Laplacian enhancement  g = f - lap(f)", (5), [], run_laplacian_subtract,
               "Same result as the sharpening kernel, computed with the formula (filter, then subtract).",
               uses_border=True))
-add(Operation("sobel_mag", "Sobel gradient magnitude", (5, 7), [
-    P("combine", "Combine", "choice", "sqrt(Gx^2+Gy^2)", choices=["sqrt(Gx^2+Gy^2)", "|Gx|+|Gy|"])],
-    _gradient_op(E.parse_matrix("-1 0 1\n-2 0 2\n-1 0 1"), E.parse_matrix("-1 -2 -1\n0 0 0\n1 2 1")),
-    "Runs the Sobel X and Sobel Y filters, then combines them.", uses_border=True, post_default="normalize"))
-add(Operation("prewitt_mag", "Prewitt gradient magnitude", (7), [
-    P("combine", "Combine", "choice", "sqrt(Gx^2+Gy^2)", choices=["sqrt(Gx^2+Gy^2)", "|Gx|+|Gy|"])],
-    _gradient_op(E.parse_matrix("-1 0 1\n-1 0 1\n-1 0 1"), E.parse_matrix("-1 -1 -1\n0 0 0\n1 1 1")),
-    "Runs the Prewitt X and Y filters, then combines them.", uses_border=True, post_default="normalize"))
-
 # ---- Lecture 6
 add(Operation("noise", "Add noise", (6,), [
     P("type", "Noise type", "choice", "Salt & pepper",
@@ -539,18 +498,11 @@ PRESET_KERNELS.update({
     "SE: Vertical line 5x1": "1\n1\n1\n1\n1",
 })
 
-add(Operation("multi_thr", "Multiple thresholding  (T1, T2)", (8,), [
-    P("mode", "Thresholds", "choice", "Automatic (iterative, 3 groups)",
-      choices=["Automatic (iterative, 3 groups)", "Manual"]),
-    P("t1", "T1", "int", 85, min=0, max=255, when=("mode", ["Manual"])),
-    P("t2", "T2", "int", 170, min=0, max=255, when=("mode", ["Manual"]))], run_multi_threshold,
-    "For histograms with more than two peaks one threshold is not enough: pixels are split into "
-    "dark (<= T1), middle (T1..T2) and bright (> T2). Automatic mode runs the lecture's iterative algorithm "
-    "with three groups. Open the Histograms tab to see the steps."))
-add(Operation("adaptive_thr", "Adaptive thresholding (sub-images)", (8,), [
-    P("blocks", "Blocks per side  (image is cut into N x N sub-images)", "int", 4, min=1, max=16),
-    P("min_sep", "Min. separation of the two groups  (mu1 - mu2)", "int", 30, min=1, max=120),
-    P("depth", "Subdivide troublesome blocks up to depth", "int", 1, min=0, max=3)], run_adaptive_threshold,
-    "Uneven illumination ruins a single threshold. Every sub-image gets its own threshold from the global "
-    "algorithm; blocks without a clear object/background split are subdivided further, or borrow the "
-    "threshold of the nearest good block."))
+add(Operation("adaptive_thr", "Basic adaptive thresholding (sub-images)", (8,), [
+    P("rows", "Sub-image rows", "int", 4, min=1, max=16),
+    P("cols", "Sub-image columns", "int", 4, min=1, max=16),
+    P("delta", "T_inf  (stop when T changes less than)", "float", 0.5, min=0.01, max=10.0, step=0.05)],
+    run_adaptive_threshold,
+    "Uneven illumination ruins single value thresholding. Divide the image into sub-images and threshold "
+    "each one individually with the basic global thresholding algorithm. The threshold of a pixel depends on "
+    "its location, so the technique is adaptive."))

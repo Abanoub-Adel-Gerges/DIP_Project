@@ -159,20 +159,22 @@ d = res.image.data
 check("black-object mode: dark background erodes at the border and around the block, stays black-on-white",
       d[0] == 255 and d[3 * 15 + 3] == 0 and d[7 * 15 + 7] == 255)
 
-# --- lecture 8: adaptive + multiple thresholds
-W8 = 128
-truth = [1 if (10 <= x <= 30 or 90 <= x <= 115) and 40 <= y <= 70 else 0 for y in range(W8) for x in range(W8)]
-uneven = [int(10 + 0.7 * x + 80 * truth[y * W8 + x]) for y in range(W8) for x in range(W8)]
-gt_, _ = E.global_threshold(E.histogram(uneven))
-glob = [1 if v > gt_ else 0 for v in uneven]
-ada, st8 = E.adaptive_threshold(uneven, W8, W8, blocks=4, min_sep=30, max_depth=1)
-acc = lambda m: sum(1 for a, b in zip(m, truth) if a == b) / float(len(truth))
-check("adaptive threshold beats global on uneven illumination (%.3f > %.3f)" % (acc([v // 255 for v in ada]), acc(glob)),
-      acc([v // 255 for v in ada]) > 0.98 and acc([v // 255 for v in ada]) > acc(glob))
-check("adaptive stats add up", st8["own"] + st8["borrowed"] == st8["blocks"])
-t1_, t2_ = E.multi_thresholds_auto(E.histogram([20] * 100 + [120] * 100 + [220] * 100))
-check("auto T1,T2 for peaks at 20/120/220 -> 70 and 170", abs(t1_ - 70) < 1 and abs(t2_ - 170) < 1)
-lm = E.lut_multi_threshold(70, 170)
-check("3-level LUT", lm[20] == 0 and lm[120] == 128 and lm[220] == 255)
+# --- lecture 8: basic adaptive thresholding = global algorithm applied to each sub-image
+# left half: background 10 / object 60 ; right half (brighter light): background 110 / object 160
+W8, H8 = 64, 32
+truth = [1 if 8 <= (x % 32) <= 23 and 8 <= y <= 23 else 0 for y in range(H8) for x in range(W8)]
+lit = [(10 if x < 32 else 110) + 50 * truth[y * W8 + x] for y in range(H8) for x in range(W8)]
+gt_, _ = E.global_threshold(E.histogram(lit))
+glob = [1 if v > gt_ else 0 for v in lit]
+ada, ts = E.adaptive_threshold(lit, W8, H8, rows=1, cols=2)
+acc = lambda m: sum(1 for a_, b_ in zip(m, truth) if a_ == b_) / float(len(truth))
+check("adaptive (1x2 sub-images) is perfect where one global T fails (%.2f vs %.2f)"
+      % (acc([v // 255 for v in ada]), acc(glob)), acc([v // 255 for v in ada]) == 1.0 and acc(glob) < 0.8)
+check("each sub-image gets its own T (35 and 135)", len(ts) == 1 and len(ts[0]) == 2
+      and abs(ts[0][0] - 35) < 1 and abs(ts[0][1] - 135) < 1)
+ada4, ts4 = E.adaptive_threshold(lit, W8, H8, rows=4, cols=4)
+check("4x4 sub-images -> 4x4 thresholds, output has the image size", len(ts4) == 4 and len(ts4[0]) == 4 and len(ada4) == W8 * H8)
+flat_, tf = E.adaptive_threshold([90] * 64, 8, 8, rows=2, cols=2)
+check("a uniform sub-image (nothing to split) comes out all 0", set(flat_) == {0})
 
 print("\nAll %d checks passed." % ok)

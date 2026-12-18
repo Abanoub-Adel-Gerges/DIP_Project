@@ -248,15 +248,6 @@ def box_kernel(size, normalize=True):
     return [[v] * size for _ in range(size)]
 
 
-def gaussian_kernel(size, sigma):
-    """Sampled 2-D Gaussian, normalised to sum 1."""
-    r = size // 2
-    g = [[math.exp(-((x - r) ** 2 + (y - r) ** 2) / (2.0 * sigma * sigma))
-          for x in range(size)] for y in range(size)]
-    s = sum(sum(row) for row in g)
-    return [[v / s for v in row] for row in g]
-
-
 def normalize_kernel(m):
     s = sum(sum(r) for r in m)
     if abs(s) < 1e-12:
@@ -601,123 +592,39 @@ def global_threshold(counts, t0=None, delta=0.5, max_iter=100):
     return t, history
 
 
-def class_means(counts, t):
-    """(mu1, mu2): mean grey level of G1 (> t) and G2 (<= t); None if a group is empty."""
-    s1 = n1 = s2 = n2 = 0
-    for r, c in enumerate(counts):
-        if r > t:
-            s1 += r * c
-            n1 += c
-        else:
-            s2 += r * c
-            n2 += c
-    return (s1 / float(n1) if n1 else None), (s2 / float(n2) if n2 else None)
+def adaptive_threshold(plane, w, h, rows=4, cols=4, delta=0.5, progress=None):
+    """Basic adaptive thresholding (lecture 8).
 
+    A single global threshold fails under uneven illumination, so the image is
+    divided into sub-images (rows x cols) and EACH sub-image is thresholded
+    individually, using the basic global thresholding algorithm on its own
+    histogram.  The threshold of a pixel therefore depends on its location.
 
-def lut_multi_threshold(t1, t2, levels=(0, 128, 255)):
-    """Two thresholds -> three regions:  r<=T1 | T1<r<=T2 | r>T2  (multi-modal histograms)."""
-    lo, mid, hi = levels
-    return [lo if r <= t1 else (mid if r <= t2 else hi) for r in range(L)]
-
-
-def multi_thresholds_auto(counts, delta=0.5, max_iter=100):
-    """T1, T2 for a three-peak histogram - the lecture's iterative algorithm with THREE groups.
-
-    Start with T1 = (r_min + mean)/2 and T2 = (mean + r_max)/2, then repeat:
-        G1 = r <= T1,  G2 = T1 < r <= T2,  G3 = r > T2
-        mu1, mu2, mu3 = mean grey level of each group
-        T1 = (mu1 + mu2)/2,  T2 = (mu2 + mu3)/2
-    until both thresholds change by less than `delta`.
+    Returns (binary plane of 0/255, thresholds) where thresholds[j][i] is the T
+    used for the sub-image in row j, column i.
     """
-    n = sum(counts)
-    if n == 0:
-        return 85.0, 170.0
-    levels = [r for r, c in enumerate(counts) if c]
-    mean = sum(r * c for r, c in enumerate(counts)) / float(n)
-    t1, t2 = (levels[0] + mean) / 2.0, (mean + levels[-1]) / 2.0
-    for _ in range(int(max_iter)):
-        sums, cnts = [0, 0, 0], [0, 0, 0]
-        for r, c in enumerate(counts):
-            k = 0 if r <= t1 else (1 if r <= t2 else 2)
-            sums[k] += r * c
-            cnts[k] += c
-        mu = [sums[k] / float(cnts[k]) if cnts[k] else None for k in range(3)]
-        n1 = (mu[0] + mu[1]) / 2.0 if mu[0] is not None and mu[1] is not None else t1
-        n2 = (mu[1] + mu[2]) / 2.0 if mu[1] is not None and mu[2] is not None else t2
-        done = abs(n1 - t1) < delta and abs(n2 - t2) < delta
-        t1, t2 = n1, n2
-        if done:
-            break
-    return t1, t2
-
-
-def adaptive_threshold(plane, w, h, blocks=4, min_sep=30, max_depth=1, min_block=8,
-                       delta=0.5, progress=None):
-    """Basic adaptive thresholding: the image is cut into blocks (sub-images) and each
-    block gets its OWN threshold from the global algorithm.
-
-    A block is 'good' when its two groups are clearly separated (mu1 - mu2 >= min_sep),
-    i.e. it really contains object AND background.  A troublesome block (no clear
-    split) is subdivided into four, up to `max_depth` times.  Blocks that are still
-    not good (uniform: all background or all object) borrow the threshold of the
-    nearest good block, so the threshold follows the illumination.
-
-    Returns (binary plane of 0/255, stats dict).
-    """
-    blocks = max(1, min(int(blocks), w, h))
-    xs = [int(round(i * w / float(blocks))) for i in range(blocks + 1)]
-    ys = [int(round(i * h / float(blocks))) for i in range(blocks + 1)]
-    gt = global_threshold(histogram(plane), delta=delta)[0]
-    leaves = []                                    # [x0, x1, y0, y1, T or None]
-
-    def block_counts(x0, x1, y0, y1):
-        cnt = [0] * L
-        for y in range(y0, y1):
-            for v in plane[y * w + x0: y * w + x1]:
-                cnt[v] += 1
-        return cnt
-
-    def visit(x0, x1, y0, y1, depth):
-        if x1 <= x0 or y1 <= y0:
-            return
-        cnt = block_counts(x0, x1, y0, y1)
-        t, _ = global_threshold(cnt, delta=delta)
-        mu1, mu2 = class_means(cnt, t)
-        if mu1 is not None and mu2 is not None and mu1 - mu2 >= min_sep:
-            leaves.append([x0, x1, y0, y1, t])
-        elif depth < max_depth and (x1 - x0) >= 2 * min_block and (y1 - y0) >= 2 * min_block:
-            mx, my = (x0 + x1) // 2, (y0 + y1) // 2
-            for a, b, c, d in ((x0, mx, y0, my), (mx, x1, y0, my), (x0, mx, my, y1), (mx, x1, my, y1)):
-                visit(a, b, c, d, depth + 1)
-            stats["subdivided"] += 1
-        else:
-            leaves.append([x0, x1, y0, y1, None])
-
-    stats = {"blocks": 0, "subdivided": 0, "own": 0, "borrowed": 0, "global_T": gt}
-    for j in range(blocks):
-        for i in range(blocks):
-            visit(xs[i], xs[i + 1], ys[j], ys[j + 1], 0)
-        if progress:
-            progress(0.5 * (j + 1) / blocks)
-    good = [lf for lf in leaves if lf[4] is not None]
+    rows, cols = max(1, min(int(rows), h)), max(1, min(int(cols), w))
+    ys = [int(round(j * h / float(rows))) for j in range(rows + 1)]
+    xs = [int(round(i * w / float(cols))) for i in range(cols + 1)]
     out = [0] * (w * h)
-    for n, (x0, x1, y0, y1, t) in enumerate(leaves):
-        if t is None:                              # borrow from the nearest good block
-            if good:
-                cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-                t = min(good, key=lambda g: ((g[0] + g[1]) / 2.0 - cx) ** 2 + ((g[2] + g[3]) / 2.0 - cy) ** 2)[4]
-            else:
-                t = gt
-            stats["borrowed"] += 1
-        else:
-            stats["own"] += 1
-        for y in range(y0, y1):
-            base = y * w
-            out[base + x0: base + x1] = [255 if v > t else 0 for v in plane[base + x0: base + x1]]
+    thresholds = []
+    for j in range(rows):
+        line = []
+        for i in range(cols):
+            x0, x1, y0, y1 = xs[i], xs[i + 1], ys[j], ys[j + 1]
+            counts = [0] * L
+            for y in range(y0, y1):
+                for v in plane[y * w + x0: y * w + x1]:
+                    counts[v] += 1
+            t, _ = global_threshold(counts, delta=delta)          # per-sub-image T
+            line.append(t)
+            for y in range(y0, y1):
+                base = y * w
+                out[base + x0: base + x1] = [255 if v > t else 0 for v in plane[base + x0: base + x1]]
+        thresholds.append(line)
         if progress:
-            progress(0.5 + 0.5 * (n + 1) / len(leaves))
-    stats["blocks"] = len(leaves)
-    return out, stats
+            progress((j + 1) / float(rows))
+    return out, thresholds
 
 
 # --------------------------------------------------------------------------
